@@ -17,7 +17,12 @@ const TYPE_ALIASES = {
   road_biking: "outdoor_cycling",
 };
 
-export class GarminError extends Error {}
+export class GarminError extends Error {
+  constructor(message, status) {
+    super(message);
+    this.status = status;
+  }
+}
 
 // Status, headers and the start of the body, for diagnosing Garmin/Cloudflare rejections.
 async function describeResponse(response) {
@@ -42,8 +47,8 @@ export function garminActivityType(activity) {
 export function garminFileName(activity) {
   const local = String(activity.startTimeLocal || activity.startTimeGMT || "");
   const gmt = String(activity.startTimeGMT || activity.startTimeLocal || "");
-  const datePart = local.slice(0, 10) || "unknown-date";
-  const timePart = gmt.slice(11, 19).replaceAll(":", "") || "000000";
+  const datePart = local.match(/^\d{4}-\d{2}-\d{2}/)?.[0] ?? "unknown-date";
+  const timePart = gmt.slice(11, 19).match(/^\d{2}:\d{2}:\d{2}$/)?.[0].replaceAll(":", "") ?? "000000";
   return `${datePart}_${timePart}_${garminActivityType(activity)}_garmin.gpx`;
 }
 
@@ -99,10 +104,16 @@ export class GarminPersonalApiClient {
       headers: { Authorization: `Bearer ${this.accessToken}`, Accept: accept },
     });
     if (!response.ok) {
-      console.log(await describeResponse(response));
-      throw new GarminError(`Garmin API ${pathAndQuery.split("?")[0]}: HTTP ${response.status}`);
+      throw new GarminError(`Garmin API ${pathAndQuery.split("?")[0]}: HTTP ${response.status}`, response.status);
     }
     return response;
+  }
+
+  async json(path, params = {}) {
+    const query = new URLSearchParams(params).toString();
+    const response = await this.api(query ? `${path}?${query}` : path);
+    const body = await response.text();
+    return body.trim() ? JSON.parse(body) : null;
   }
 
   // Activities newest first, stopping once they are older than startDate (YYYY-MM-DD, local).

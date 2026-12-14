@@ -1,53 +1,60 @@
 import path from "node:path";
 import { addDays, argValue, loadDotEnv, localIsoDate } from "./cli.js";
-import { DEFAULT_BASE_URL, GarminPersonalApiClient, fitToGpx, garminFileName } from "./garmin.js";
+import { DEFAULT_BASE_URL, GarminPersonalApiClient } from "./garmin.js";
 import { writeGpxFiles } from "./write.js";
+import { archiveGarminActivity, archiveGarminWellness, GARMIN_ARCHIVE_DIR } from "./garmin-archive.js";
 
-export async function run(argv = process.argv.slice(2), envVars = process.env) {
+export async function run(argv = process.argv.slice(2), envVars = process.env, { fetchImpl, now } = {}) {
   await loadDotEnv(envVars);
 
   const outDir = path.resolve(argValue(argv, "--out", envVars.OUTPUT_DIR || "out"));
   const timeZone = argValue(argv, "--timezone", envVars.XIAOMI_TIMEZONE || "Asia/Yekaterinburg");
   const lookbackDays = Number(argValue(argv, "--lookback-days", envVars.GARMIN_LOOKBACK_DAYS || "60"));
-  const startDate = argValue(argv, "--start-date", addDays(localIsoDate(timeZone), -Math.max(1, lookbackDays)));
+  const today = localIsoDate(timeZone, now);
 
   if (!envVars.GARMIN_API_KEY) {
     console.log("Garmin is not configured (no GARMIN_API_KEY), skipping");
     return { written: 0, skipped: true };
   }
+  const startDate = argValue(argv, "--start-date",
+    envVars.GARMIN_START_DATE || addDays(today, -Math.max(1, lookbackDays)));
+  const wellnessStartDate = argValue(argv, "--wellness-start-date",
+    envVars.GARMIN_WELLNESS_START_DATE || startDate);
+  for (const [name, date] of [["start-date", startDate], ["wellness-start-date", wellnessStartDate]]) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || addDays(date, 0) !== date || date > today) {
+      throw new Error(`Invalid Garmin ${name}: expected a past or current date (YYYY-MM-DD)`);
+    }
+  }
 
   const client = new GarminPersonalApiClient({
     apiKey: envVars.GARMIN_API_KEY,
     baseUrl: envVars.GARMIN_PERSONAL_API_BASE_URL || DEFAULT_BASE_URL,
+    fetchImpl,
   });
   await client.login();
 
   const activities = await client.fetchActivities({ startDate });
-  if (activities[0]) {
-    console.log(`Garmin activity fields: ${Object.keys(activities[0]).join(", ")}`);
-  }
+  const archiveDir = path.join(outDir, GARMIN_ARCHIVE_DIR);
   const files = [];
-  let skipped = 0;
+  let archived = 0;
+  let errors = 0;
   for (const activity of activities) {
-    const label = `${activity.activityId} [${activity.activityType?.typeKey}] ${activity.startTimeLocal}`;
-    if (activity.hasPolyline === false) {
-      console.log(`Skipped (no GPS): ${label}`);
-      skipped += 1;
-      continue;
+    try {
+      const file = await archiveGarminActivity(client, archiveDir, activity);
+      archived += 1;
+      if (file) files.push(file);
+    } catch (error) {
+      console.warn(`Could not archive Garmin activity: ${error.message}`);
+      errors += 1;
     }
-    const xml = fitToGpx(await client.downloadFit(activity.activityId), activity);
-    if (!xml) {
-      console.log(`Skipped (no GPS points in FIT): ${label}`);
-      skipped += 1;
-      continue;
-    }
-    const name = garminFileName(activity);
-    console.log(`Track: ${name}`);
-    files.push({ name, xml });
   }
 
   await writeGpxFiles(outDir, files);
-  const summary = { startDate, fetched: activities.length, written: files.length, skippedWithoutGps: skipped, outDir };
+  const wellnessFiles = await archiveGarminWellness(client, archiveDir, wellnessStartDate, today);
+  const summary = {
+    startDate, fetched: activities.length, archived, written: files.length,
+    withoutGpx: archived - files.length, wellnessFiles, errors, outDir,
+  };
   console.log(JSON.stringify(summary, null, 2));
   return summary;
 }
