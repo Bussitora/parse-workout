@@ -1,6 +1,9 @@
 name: Sync Xiaomi and Garmin workouts
 
 on:
+  push:
+    branches:
+      - 'codex/garmin-backfill-2026-12-14'
   schedule:
     - cron: "0 3 * * *"
   workflow_dispatch:
